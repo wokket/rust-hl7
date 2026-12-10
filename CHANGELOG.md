@@ -2,6 +2,7 @@
 
 ## 0.6.0
 - Breaking Change ([#25](https://github.com/wokket/rust-hl7/issues/25)): Moved the core structs to the top-level module to avoid the noisy using statements.
+- Fixed a variety of data corrupting decode issues reported by @FrostByrne in [#48](https://github.com/wokket/rust-hl7/issues/48), thank you!
 
 ## 0.5.0
  - Add `query` functions to replace the string based `Index` impls in the version version.  These are functionally identical to the string `Index` implementations, but avoid some lifetime issues (returning `&&str`) and have visible documentation.

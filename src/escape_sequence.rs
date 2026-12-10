@@ -50,12 +50,8 @@ impl<'a> EscapeSequence {
     /// Creating a new [EscapeSequence] does involve some non-trivial work in order to improve the performance of the `decode()` operations.  It's expected that instances of this struct will be cached
     /// per message, or per sending application if it will always use the same separators, or for the lifetime of the process if you're only dealing with known (often default) separators.
     pub fn new(delims: Separators) -> EscapeSequence {
-        let regex = if delims.escape_char == '\\' {
-            Regex::new(r#"\\"#) // needs special handling because backslashes have meaning in regexes, and need to be escaped
-        } else {
-            Regex::new(String::from(delims.escape_char).as_str()) //everything else just works (I hope!)
-        }
-        .unwrap();
+        let escaped_delimiter = regex::escape(&delims.escape_char.to_string());
+        let regex = Regex::new(&escaped_delimiter).unwrap();
 
         let mut return_val = EscapeSequence {
             escape_buf: [0; 1], // The spec specifically requires single byte (actually 7-bit ASCII) delim chars
@@ -120,9 +116,9 @@ impl<'a> EscapeSequence {
                     let end_of_sequence = self.escape_regex.find(&input[start_index + 1..]);
 
                     if end_of_sequence.is_none() {
-                        // there's nothing left to process, the backslash we are curently looking at is NOT an escape sequence
+                        // there's nothing left to process, the backslash we are currently looking at is NOT an escape sequence
                         trace!("No more sequence ends in input, completing...");
-                        output.extend_from_slice(input[start_index..].as_bytes()); // add the rest of the input (including the escape char that brought us here) in one go
+                        output.extend_from_slice(input[i..].as_bytes()); // add the rest of the input (including any text before the escape char) in one go
                         break; // break out of while loop
                     }
 
@@ -157,24 +153,24 @@ impl<'a> EscapeSequence {
                                 output.extend_from_slice(sequence.as_bytes());
                                 output.extend_from_slice(&self.escape_buf);
                             } else if let Some(hex_code) = sequence.strip_prefix('X') {
-                                let hex = hex::decode(hex_code)
-                                    .expect("Unable to parse X-value into valid hex");
-                                println!("Converted hex code {} to {:?}", hex_code, hex);
-                                output.extend_from_slice(&hex);
+                                match hex::decode(hex_code) {
+                                    Ok(hex) => output.extend_from_slice(&hex),
+                                    Err(_) => output.extend_from_slice(
+                                        input[start_index..=end_index].as_bytes(),
+                                    ),
+                                }
 
                             // TODO: Add more sequences
                             } else {
                                 // not a known sequence, must just be two backslashes randomly in a string
                                 trace!("Unknown sequence, extending output...");
-                                output.extend_from_slice(
-                                    input[start_index - 1..end_index].as_bytes(),
-                                );
-                                // include both the initial escape char, and also the final one.
+                                output.extend_from_slice(input[start_index..=end_index].as_bytes());
+                                // include both the initial escape char and the final one.
                             }
                         }
                     }
 
-                    i = end_index + 1; // move through buffer, we we've covered everything up to this point now
+                    i = end_index + 1; // move through buffer, we've covered everything up to this point now
                 } // while more chars in input to loop through
 
                 Cow::Owned(String::from_utf8(output).unwrap())
@@ -189,7 +185,10 @@ impl<'a> EscapeSequence {
 
 #[cfg(test)]
 mod tests {
+    use std::convert::TryFrom;
     use std::str::FromStr;
+
+    use crate::Message;
 
     use super::*;
 
@@ -201,6 +200,7 @@ mod tests {
         let input = "There are no escape sequences here/there/.";
         let output = escaper.decode(input);
         assert_eq!(output, input);
+        assert!(matches!(&output, Cow::Borrowed(_)));
     }
 
     #[test]
@@ -326,5 +326,93 @@ mod tests {
         let input = r#"Don't escape this custom sequence \Z1234\ please"#;
         let output = escaper.decode(input);
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn test_decode_preserves_unknown_formatting_sequence() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"Specimen hemolyzed.\.br\Repeat requested.";
+
+        assert_eq!(escaper.decode(input), input);
+    }
+
+    #[test]
+    fn test_decode_preserves_unknown_sequence_at_start() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"\.br\Repeat requested.";
+
+        assert_eq!(escaper.decode(input), input);
+    }
+
+    #[test]
+    fn test_decode_preserves_empty_escape_sequence() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"a\\b";
+
+        assert_eq!(escaper.decode(input), input);
+    }
+
+    #[test]
+    fn test_decode_preserves_mixed_sequences_with_unicode_text() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = "é \\F\\ 患者 \\.br\\ 終";
+
+        assert_eq!(escaper.decode(input), "é | 患者 \\.br\\ 終");
+    }
+
+    #[test]
+    fn test_decode_preserves_text_before_unmatched_trailing_delimiter() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"before \F\ after \";
+
+        assert_eq!(escaper.decode(input), "before | after \\");
+    }
+
+    #[test]
+    fn test_decode_handles_dollar_escape_character_in_message() {
+        let message = Message::try_from(
+            "MSH|^~$&|LAB|HOSP|EHR|HOSP|20261210083000||ORU^R01|MSG0002|P|2.5.1\rOBX|1|ST|2093-3^Cholesterol^LN||Ref 180 $F$ 200 $T$ fasting||||||F\r",
+        )
+        .unwrap();
+
+        let escaper = EscapeSequence::new(message.get_separators());
+
+        assert_eq!(
+            escaper.decode(message.query("OBX.F5")),
+            "Ref 180 | 200 & fasting"
+        );
+    }
+
+    #[test]
+    fn test_decode_treats_period_as_literal_escape_character() {
+        let delims = Separators::from_str("MSH|^~.&").unwrap();
+        let escaper = EscapeSequence::new(delims);
+        let input = "5.2 mmol/L";
+
+        assert_eq!(escaper.decode(input), input);
+    }
+
+    #[test]
+    fn test_decode_handles_plus_escape_character() {
+        let delims = Separators::from_str("MSH|^~+&").unwrap();
+        let escaper = EscapeSequence::new(delims);
+
+        assert_eq!(escaper.decode("+F+"), "|");
+    }
+
+    #[test]
+    fn test_decode_preserves_odd_length_hex_sequence() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"\X414\";
+
+        assert_eq!(escaper.decode(input), input);
+    }
+
+    #[test]
+    fn test_decode_preserves_hex_sequence_with_invalid_digits() {
+        let escaper = EscapeSequence::new(Separators::default());
+        let input = r"before \X0G\ after";
+
+        assert_eq!(escaper.decode(input), input);
     }
 }

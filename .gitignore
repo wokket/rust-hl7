@@ -7,3 +7,4 @@ dotnet/obj/
 dotnet/.vs/
 BenchmarkDotNet.Artifacts/
 cargo-timing*.html
+.junie

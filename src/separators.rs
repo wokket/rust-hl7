@@ -22,7 +22,7 @@ pub struct Separators {
 }
 
 impl Default for Separators {
-	/// Create a Separator with the default (most common) HL7 values
+    /// Create a Separator with the default (most common) HL7 values
     fn default() -> Separators {
         Separators {
             segment: '\r',
@@ -36,7 +36,6 @@ impl Default for Separators {
 }
 
 impl Separators {
-
     // Create a Separators with the values provided in the message.
     // This assumes the message starts with `MSH|^~\&|` or equiv for custom Separators
     fn new(message: &str) -> Result<Separators, Hl7ParseError> {

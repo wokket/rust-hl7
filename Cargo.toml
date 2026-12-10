@@ -3,7 +3,7 @@ name = "rust-hl7"
 version = "0.6.0"
 authors = ["wokket <github@wokket.com>"]
 edition = "2018"
-description = "HL7 Parser and object builder? query'er? - experimental only at any rate"
+description = "HL7 Parser and object builder? query'er?"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/wokket/rust-hl7/"
 
